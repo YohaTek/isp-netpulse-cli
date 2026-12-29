@@ -34,6 +34,24 @@ class TcpPortTests(unittest.TestCase):
         self.assertEqual(result["status"], "CLOSED_OR_UNREACHABLE")
 
 
+class BgpPeerTests(unittest.TestCase):
+    def test_peer_open(self):
+        with mock.patch("netpulse.socket.create_connection") as conn:
+            conn.return_value.__enter__.return_value = object()
+            result = netpulse.check_bgp_peer("203.0.113.1")
+        self.assertEqual(result["host"], "203.0.113.1")
+        self.assertEqual(result["port"], 179)
+        self.assertEqual(result["status"], "OPEN")
+        self.assertIn("latency_ms", result)
+        conn.assert_called_once_with(("203.0.113.1", 179), timeout=2.0)
+
+    def test_peer_unreachable(self):
+        with mock.patch("netpulse.socket.create_connection", side_effect=ConnectionRefusedError("refused")):
+            result = netpulse.check_bgp_peer("203.0.113.1")
+        self.assertEqual(result["status"], "CLOSED_OR_UNREACHABLE")
+        self.assertIn("refused", result["error"])
+
+
 class DnsTests(unittest.TestCase):
     def test_resolved(self):
         with mock.patch("netpulse.socket.gethostbyname_ex", return_value=("example.com", [], ["93.184.216.34"])):
@@ -80,11 +98,19 @@ class ReportTests(unittest.TestCase):
             "ping_checks": [{"host": "1.1.1.1", "status": "REACHABLE" if ok else "UNREACHABLE"}],
             "service_ports": [{"host": "1.1.1.1", "port": 53, "status": "OPEN", "latency_ms": 1.2}],
             "dns_checks": [{"domain": "a.com", "status": "RESOLVED", "latency_ms": 2.0}],
+            "bgp_checks": [],
         }
 
     def test_has_failures(self):
         self.assertFalse(netpulse.has_failures(self._fake_report(ok=True)))
         self.assertTrue(netpulse.has_failures(self._fake_report(ok=False)))
+
+    def test_has_failures_with_bgp(self):
+        report = self._fake_report(ok=True)
+        report["bgp_checks"] = [
+            {"host": "203.0.113.1", "port": 179, "status": "CLOSED_OR_UNREACHABLE"}
+        ]
+        self.assertTrue(netpulse.has_failures(report))
 
     def test_run_diagnostics_structure(self):
         with mock.patch("netpulse.ping_host", return_value={"host": "h", "status": "REACHABLE"}), \
@@ -94,7 +120,16 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(len(report["ping_checks"]), 2)
         self.assertEqual(len(report["service_ports"]), 4)
         self.assertEqual(len(report["dns_checks"]), 1)
+        self.assertEqual(report["bgp_checks"], [])
         self.assertIn("timestamp_utc", report)
+
+    def test_run_diagnostics_bgp_peers(self):
+        with mock.patch("netpulse.ping_host", return_value={"host": "h", "status": "REACHABLE"}), \
+             mock.patch("netpulse.check_tcp_port", return_value={"host": "h", "port": 1, "status": "OPEN"}), \
+             mock.patch("netpulse.check_dns", return_value={"domain": "d", "status": "RESOLVED"}), \
+             mock.patch("netpulse.check_bgp_peer", return_value={"host": "p", "port": 179, "status": "OPEN"}):
+            report = netpulse.run_diagnostics(["h1"], [22], ["d1"], ["p1", "p2"])
+        self.assertEqual(len(report["bgp_checks"]), 2)
 
 
 class CliTests(unittest.TestCase):
@@ -108,7 +143,30 @@ class CliTests(unittest.TestCase):
     def test_json_output_is_valid(self):
         code, out = self._run(["--json"])
         self.assertEqual(code, 0)
-        self.assertIn("ping_checks", json.loads(out))
+        data = json.loads(out)
+        self.assertIn("ping_checks", data)
+        self.assertIn("bgp_checks", data)
+
+    def test_bgp_peers_option_and_text_output(self):
+        report = ReportTests()._fake_report()
+        report["bgp_checks"] = [
+            {"host": "203.0.113.1", "port": 179, "status": "OPEN", "latency_ms": 4.8}
+        ]
+        buf = io.StringIO()
+        with mock.patch("netpulse.run_diagnostics", return_value=report) as run_diag, redirect_stdout(buf):
+            code = netpulse.main(["--bgp-peers", "203.0.113.1", "203.0.113.2"])
+        self.assertEqual(code, 0)
+        self.assertEqual(run_diag.call_args[0][3], ["203.0.113.1", "203.0.113.2"])
+        self.assertIn("[BGP]  203.0.113.1:179 -> OPEN (4.8 ms)", buf.getvalue())
+
+    def test_bgp_failure_with_strict(self):
+        report = ReportTests()._fake_report()
+        report["bgp_checks"] = [
+            {"host": "203.0.113.1", "port": 179, "status": "CLOSED_OR_UNREACHABLE"}
+        ]
+        with mock.patch("netpulse.run_diagnostics", return_value=report), redirect_stdout(io.StringIO()):
+            code = netpulse.main(["--strict"])
+        self.assertEqual(code, 1)
 
     def test_text_output(self):
         _, out = self._run([])

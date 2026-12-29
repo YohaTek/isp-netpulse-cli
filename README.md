@@ -10,6 +10,7 @@ A zero-dependency Python command-line utility built for **Telecom engineers, NOC
 ## Features
 - **ICMP Reachability Checks:** Quick packet-loss and gateway health verification.
 - **TCP Service & Management Port Audits:** Measure connection latency across DNS (53), HTTPS (443), SSH (22), Winbox (8291), or custom router ports.
+- **BGP Peer Reachability Check:** Probe TCP/179 on BGP peers with `--bgp-peers` to verify port reachability and connect latency (not BGP session state).
 - **DNS Resolution Latency:** Benchmark upstream recursive resolvers.
 - **JSON Output Mode:** Native `--json` flag ready for Zabbix, Prometheus, or automated alerting pipelines.
 - **Monitoring-friendly exit code:** `--strict` returns exit code 1 when any check fails.
@@ -39,6 +40,9 @@ python3 netpulse.py --targets 10.0.0.1 10.0.0.2 --ports 22 8291 --dns google.com
 # JSON for monitoring systems
 python3 netpulse.py --targets 1.1.1.1 --ports 53 443 --json
 
+# Check BGP peer reachability on TCP/179
+python3 netpulse.py --targets 10.0.0.1 --bgp-peers 203.0.113.1 203.0.113.2
+
 # Exit code 1 if anything fails (cron, Zabbix external check, scripts)
 python3 netpulse.py --targets 10.0.0.1 --strict
 ```
@@ -52,13 +56,14 @@ Timestamp (UTC): 2026-01-01T12:00:00+00:00
 [PING] 1.1.1.1 -> REACHABLE
 [PORT] 1.1.1.1:53 -> OPEN (12.4 ms)
 [PORT] 1.1.1.1:8291 -> CLOSED_OR_UNREACHABLE
+[BGP]  203.0.113.1:179 -> OPEN (4.8 ms)
 [DNS]  google.com -> RESOLVED (8.1 ms)
 ```
 
 ## Roadmap
 These are **planned**, not implemented yet. Contributions are welcome (see [CONTRIBUTING.md](CONTRIBUTING.md)):
 - [ ] SNMP GET checks using only the standard library
-- [ ] BGP session reachability check (TCP/179)
+- [x] BGP session reachability check (TCP/179)
 - [ ] Port presets for PPPoE concentrators and OLT management planes
 - [ ] Prometheus text-format output
 - [ ] Configuration file with named device groups
